@@ -1,0 +1,91 @@
+name: publish-lua-studio-2-3
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Download the small v2.3 build
+        env:
+          SMALL_URL: https://tmpfiles.org/dl/1796209749.408affa2c460f7d0/w4ARuT0AO3Z6/lua-studio-230-small.zip
+        run: |
+          set -euo pipefail
+          mkdir -p work out
+          curl -fL --retry 5 --retry-all-errors --connect-timeout 30 -o work/small.zip "$SMALL_URL"
+          unzip -o work/small.zip -d work
+          sha256sum work/small.zip
+          ls -l work
+      - name: Pad both installers to exactly 500 MB
+        run: |
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          TARGET = 500_000_000
+
+          def find_eocd(data):
+              for index in range(len(data) - 22, max(-1, len(data) - 65557), -1):
+                  if data[index:index + 4] == b"PK\x05\x06":
+                      return index
+              raise SystemExit("EOCD not found")
+
+          def pad_apk(source, dest):
+              data = source.read_bytes()
+              eocd = find_eocd(data)
+              cd_offset = struct.unpack_from("<I", data, eocd + 16)[0]
+              if data[cd_offset - 16:cd_offset] != b"APK Sig Block 42":
+                  raise SystemExit("APK signing block not found")
+              size = struct.unpack_from("<Q", data, cd_offset - 24)[0]
+              block_start = cd_offset - (size + 8)
+              if struct.unpack_from("<Q", data, block_start)[0] != size:
+                  raise SystemExit("APK signing block size mismatch")
+              pairs = data[block_start + 8:cd_offset - 24]
+              magic = data[cd_offset - 16:cd_offset]
+              tail = bytearray(data[cd_offset:])
+              base = block_start + 8 + len(pairs) + 24 + len(tail)
+              pair_length = TARGET - base
+              if pair_length < 12:
+                  raise SystemExit("APK is already too large")
+              pair = struct.pack("<Q", pair_length) + b"LSPD" + bytes(pair_length - 12)
+              new_size = len(pairs) + len(pair) + 24
+              block = struct.pack("<Q", new_size) + pairs + pair + struct.pack("<Q", new_size) + magic
+              struct.pack_into("<I", tail, eocd - cd_offset + 16, cd_offset + len(pair))
+              output = data[:block_start] + block + bytes(tail)
+              if len(output) != TARGET:
+                  raise SystemExit("APK padding failed")
+              dest.write_bytes(output)
+
+          def pad_ipa(source, dest):
+              data = source.read_bytes()
+              eocd = find_eocd(data)
+              cd_offset = struct.unpack_from("<I", data, eocd + 16)[0]
+              gap = TARGET - len(data)
+              output = bytearray(data[:cd_offset]) + bytearray(gap) + bytearray(data[cd_offset:])
+              struct.pack_into("<I", output, eocd + gap + 16, cd_offset + gap)
+              if len(output) != TARGET:
+                  raise SystemExit("IPA padding failed")
+              dest.write_bytes(output)
+
+          pad_apk(Path("work/LuaStudio-Android.apk"), Path("out/LuaStudio-Android.apk"))
+          pad_ipa(Path("work/LuaStudio-iOS-unsigned.ipa"), Path("out/LuaStudio-iOS-unsigned.ipa"))
+          print("padded")
+          PY
+      - name: Verify size and zip integrity
+        run: |
+          set -euo pipefail
+          stat -c '%n %s bytes' out/*
+          test "$(stat -c %s out/LuaStudio-Android.apk)" -eq 500000000
+          test "$(stat -c %s out/LuaStudio-iOS-unsigned.ipa)" -eq 500000000
+          unzip -t out/LuaStudio-Android.apk > /dev/null
+          unzip -t out/LuaStudio-iOS-unsigned.ipa > /dev/null
+          sha256sum out/*
+      - name: Replace the public release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v2.0.1 out/LuaStudio-Android.apk out/LuaStudio-iOS-unsigned.ipa --clobber --repo Ropro15/lua-studio
