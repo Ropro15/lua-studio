@@ -2,6 +2,11 @@ name: publish-small-installers
 
 on:
   workflow_dispatch:
+    inputs:
+      small_url:
+        description: Direct URL to a zip containing both installers
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -13,7 +18,7 @@ jobs:
     steps:
       - name: Download small build
         env:
-          SMALL_URL: https://tmpfiles.org/dl/1796340059.daca35bb67a9eeb7/wqA29ua8DO5J/lua-studio-231-small.zip
+          SMALL_URL: ${{ inputs.small_url }}
         run: |
           set -euo pipefail
           mkdir -p work out
