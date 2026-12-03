@@ -1,0 +1,32 @@
+name: publish-small-installers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download small build
+        env:
+          SMALL_URL: https://tmpfiles.org/dl/1796340059.daca35bb67a9eeb7/wqA29ua8DO5J/lua-studio-231-small.zip
+        run: |
+          set -euo pipefail
+          mkdir -p work out
+          curl -fL --retry 5 --retry-all-errors --connect-timeout 30 -o work/small.zip "$SMALL_URL"
+          unzip -o work/small.zip -d out
+          unzip -t work/small.zip > /dev/null
+          ls -l out
+          test "$(stat -c %s out/LuaStudio-Android.apk)" -lt 5000000
+          test "$(stat -c %s out/LuaStudio-iOS-unsigned.ipa)" -lt 5000000
+          unzip -l out/LuaStudio-Android.apk | head -6
+          unzip -l out/LuaStudio-iOS-unsigned.ipa | head -6
+          sha256sum out/*
+      - name: Replace release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v2.0.1 out/LuaStudio-Android.apk out/LuaStudio-iOS-unsigned.ipa --clobber --repo Ropro15/lua-studio
